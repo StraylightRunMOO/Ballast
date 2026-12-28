@@ -60,3 +60,41 @@ responsibility. Counter exhaustion returns a recoverable status.
 - Research: adapter-aware scheduling, out-of-core diffusion and SQUINT.
 
 MIT; see LICENSE.
+
+### v0.2: groups and explicit admission
+
+Use `bl_admit` to check a layer's complete working set before any I/O,
+then `bl_acquire_group` with caller-owned request, lease and scratch arrays.
+The operation publishes all leases or none, marks write leases dirty only on
+success, and protects existing cache hits before loading misses. Successful
+evictions, read traffic and writebacks are not rolled back. Admission is
+not a reservation: serialize pool metadata calls.
+
+`ballast_async.h` adds an opt-in POSIX worker and caller-owned bounded queue.
+All foreground pool operations share its caller-owned mutex; hold leases
+until actual device completion. Prefetch I/O currently runs under that mutex,
+so it overlaps computation on existing leases, not other pool metadata calls.
+Stop producers and drain the worker before detaching sources. Queue-full
+returns BL_BUSY; inspect completion counters after stop. No hidden cache growth.
+
+`ballast_ggml.h` is optional (C11 for upstream GGML headers). After trusted
+registry initialization, enumerate devices with `bl_ggml_device_count` and
+`bl_ggml_device_at`. Reported free memory is advisory, not a reservation.
+`bl_ggml_stage` copies bytes from a valid pinned lease to a **preallocated**
+contiguous non-view tensor; no quantization, backend allocation or guarantee
+against GGML's internal errors. Checked against GGML commit
+`1b7fc2e968acd728a254926a97e673ce375e0942`. On unified-memory machines, count
+host and accelerator allocations against one physical budget rather than
+adding reported free RAM and VRAM.
+
+For an actual file-streaming probe on the Jetson:
+
+```sh
+make file-bench CFLAGS="-O3 -march=native"
+./build/file-bench /path/to/model.gguf
+```
+
+Reports file bytes, peak cache occupancy (16 MiB cap), misses, elapsed time
+and throughput. This reads a real file but does not control OS page-cache
+state, measure GPU transfer or claim end-to-end model inference. Compare
+warm/cold runs, record Jetson power mode, clocks and NVMe model separately.

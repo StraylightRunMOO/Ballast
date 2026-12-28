@@ -13,7 +13,19 @@ $(BUILD)/test: tests/test_ballast.c include/ballast.h | $(BUILD)
 $(BUILD)/stream: examples/stream.c include/ballast.h include/ballast_posix.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARN) -D_POSIX_C_SOURCE=200809L -D_FILE_OFFSET_BITS=64 $< $(LDFLAGS) -o $@
 test: $(BUILD)/test
-	$(BUILD)/test
 example: $(BUILD)/stream
 clean:
 	rm -rf $(BUILD)
+
+$(BUILD)/group: tests/test_group.c include/ballast.h | $(BUILD)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARN) $< $(LDFLAGS) -o $@
+$(BUILD)/async: tests/test_async.c include/ballast.h include/ballast_async.h | $(BUILD)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARN) -pthread $< $(LDFLAGS) -o $@
+test: $(BUILD)/group $(BUILD)/async
+	$(BUILD)/test
+	$(BUILD)/group
+	$(BUILD)/async
+$(BUILD)/file-bench: examples/file_bench.c include/ballast.h include/ballast_posix.h | $(BUILD)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARN) -D_POSIX_C_SOURCE=200809L -D_FILE_OFFSET_BITS=64 $< $(LDFLAGS) -o $@
+.PHONY: file-bench
+file-bench: $(BUILD)/file-bench
