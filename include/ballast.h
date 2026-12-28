@@ -11,7 +11,7 @@
 extern "C" {
 #endif
 #define BALLAST_VERSION_MAJOR 0
-#define BALLAST_VERSION_MINOR 1
+#define BALLAST_VERSION_MINOR 2
 #define BALLAST_VERSION_PATCH 0
 
 typedef enum bl_status {
@@ -61,6 +61,27 @@ typedef struct bl_lease {
     uint64_t generation;
     bl_pool *pool;
 } bl_lease;
+
+/* One block request. The request array, output leases and scratch must
+ * be separate caller-owned arrays with n elements and ordinary alignment. */
+typedef struct bl_request {
+    const bl_source *source;
+    uint64_t offset;
+    unsigned write;
+    bl_hint hint;
+} bl_request;
+
+/* Preflight a group: validates uniqueness, permissions, ranges, available
+ * slots and generation budget without I/O or changing pool state.
+ * This is not a reservation: serialize admission and acquisition. */
+bl_status bl_admit(const bl_pool *p, const bl_request *req, size_t n);
+/* Admit then acquire all requested blocks, protecting existing hits before
+ * loading misses. On error no leases are published and no pins are retained;
+ * successful writebacks/evictions/cache fills may remain. Caller scratch
+ * is clobbered, out is unchanged on error. Writes become dirty only after
+ * the entire group succeeds. n==0 succeeds with NULL arrays. */
+bl_status bl_acquire_group(bl_pool *p, const bl_request *req, size_t n,
+                           bl_lease *out, bl_lease *scratch);
 
 /* Caller owns pool, slots and arena, which must be disjoint and valid for
  * pool lifetime. Arena >= count*block_size bytes, alignment chosen by caller
@@ -195,6 +216,64 @@ bl_status bl_acquire(bl_pool *p, const bl_source *src, uint64_t off,
     if(write) s->dirty=1;
     out->data=bl_data_(p,i); out->writable=write?bl_data_(p,i):NULL;
     out->length=n; out->slot=i; out->generation=s->generation; out->pool=p;
+    return BL_OK;
+}
+static size_t bl_find_(const bl_pool *p,const bl_source *src,uint64_t off)
+{
+    size_t i;
+    for(i=0;i<p->count;i++)
+        if(p->slots[i].source==src && p->slots[i].offset==off) return i;
+    return SIZE_MAX;
+}
+bl_status bl_admit(const bl_pool *p,const bl_request *r,size_t n)
+{
+    size_t i,j,available=0;
+    if(!p || !p->slots || !p->block_size || (n && !r)) return BL_ARGUMENT;
+    if(n>p->count) return BL_BUSY;
+    if(n>UINT64_MAX-p->serial || n>UINT64_MAX-p->clock) return BL_LIMIT;
+    for(i=0;i<p->count;i++) if(!p->slots[i].pinned) ++available;
+    for(i=0;i<n;i++) {
+        const bl_source *s=r[i].source;
+        if(!s || !s->read || r[i].write>1) return BL_ARGUMENT;
+        if(r[i].write && !s->write) return BL_READONLY;
+        if(r[i].offset>=s->size || r[i].offset%(uint64_t)p->block_size)
+            return BL_RANGE;
+        for(j=0;j<i;j++)
+            if(r[j].source==s && r[j].offset==r[i].offset) return BL_ARGUMENT;
+        j=bl_find_(p,s,r[i].offset);
+        if(j!=SIZE_MAX && p->slots[j].pinned) return BL_BUSY;
+    }
+    return n<=available?BL_OK:BL_BUSY;
+}
+bl_status bl_acquire_group(bl_pool *p,const bl_request *r,size_t n,
+                           bl_lease *out,bl_lease *scratch)
+{
+    size_t i;
+    unsigned pass;
+    bl_status rc;
+    if(n>SIZE_MAX/sizeof(*scratch)) return BL_RANGE;
+    if(n && (!out || !scratch || out==scratch)) return BL_ARGUMENT;
+    rc=bl_admit(p,r,n); if(rc!=BL_OK || !n) return rc;
+    memset(scratch,0,n*sizeof(*scratch));
+    /* First pin every hit. A miss can then never evict a future hit. */
+    for(pass=0;pass<2;pass++) for(i=0;i<n;i++) {
+        if(scratch[i].pool) continue;
+        if(pass==0 && bl_find_(p,r[i].source,r[i].offset)==SIZE_MAX) continue;
+        rc=bl_acquire(p,r[i].source,r[i].offset,0,r[i].hint,&scratch[i]);
+        if(rc!=BL_OK) {
+            size_t j;
+            for(j=0;j<n;j++) if(scratch[j].pool) (void)bl_release(p,&scratch[j]);
+            return rc;
+        }
+    }
+    for(i=0;i<n;i++) {
+        if(r[i].write) {
+            p->slots[scratch[i].slot].dirty=1;
+            scratch[i].writable=bl_data_(p,scratch[i].slot);
+        }
+        out[i]=scratch[i];
+        memset(&scratch[i],0,sizeof(scratch[i]));
+    }
     return BL_OK;
 }
 bl_status bl_release(bl_pool *p, bl_lease *l)
