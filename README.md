@@ -1,0 +1,62 @@
+# Ballast
+
+**Budget-constrained, out-of-core buffer residency for C.**
+Because running out of RAM shouldn't be a terminal illness.
+
+Ballast v0.1 is a synchronous, caller-owned fixed-block cache for immutable
+weights, writable spill files, and arbitrary read/write callbacks. It does not
+allocate, spawn threads, or depend on GGML.
+
+- Explicit block leases: pin data until computation really finishes.
+- Bounded pool, priority/next-use hints, LRU within equivalent hint classes.
+- Dirty blocks survive failed writeback; failed loads never publish a cache hit.
+- Short final blocks; borrowed source identity; checked capacities.
+- Portable C99/C11 core, POSIX file adapter.
+
+```c
+#define BALLAST_IMPLEMENTATION
+#include "ballast.h"
+/* Supply your own bl_source callbacks and buffers. */
+```
+
+See [test_ballast.c](tests/test_ballast.c) for a complete in-memory example and
+[stream.c](examples/stream.c) for file-backed access. A read-only lease exposes
+a const data pointer; use writable only after acquisition with write=1.
+Release before detaching a source. Flush/detach may fail; never discard the
+pool or close a dirty source until the error is handled.
+
+```sh
+make STD=c99
+make STD=c11 BUILD=build-c11
+make BUILD=build-san CFLAGS='-O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer' test
+./build/stream  # writes/reads a temporary 1 GiB file; ~16 MiB data arena
+```
+
+CMake also exports the build target ballast::ballast. Build the implementation
+in exactly one translation unit. The POSIX adapter requires 64-bit off_t and
+POSIX.1-2008 feature macros. It borrows the file descriptor.
+
+## Budget and correctness contract
+
+The caller reserves arena bytes plus slot metadata, pool object and external
+I/O/compute workspaces. Occupied bytes are reported in whole blocks; the
+entire arena is allocated even when empty. File-system page cache, driver
+allocations and other programs are outside the core budget. A cache hit
+requires the same live source object and block offset. Source identity is
+not content-addressed. Serialize all interactions; callbacks cannot reenter.
+Exclusive leases prevent concurrent access, including simultaneous reads of
+the same block. Do not use an expired pointer or copy a lease. The cache
+does not establish persistent transaction semantics; fsync is the caller's
+responsibility. Counter exhaustion returns a recoverable status.
+
+## Roadmap
+
+- v0.2: multi-block transactional admission, asynchronous bounded prefetch
+  with suspenders, per-class telemetry, cost-aware residency.
+- v0.3: derived buffers and reference-counted immutable sources, tensor
+  views and GGML/CUDA device memory adapters with fence-aware leases.
+- v0.4: global physical memory budgets, checkpointing, admission and
+  preemption; exact tiled attention and model streaming consumers.
+- Research: adapter-aware scheduling, out-of-core diffusion and SQUINT.
+
+MIT; see LICENSE.
