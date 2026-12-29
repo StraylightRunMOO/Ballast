@@ -98,3 +98,47 @@ Reports file bytes, peak cache occupancy (16 MiB cap), misses, elapsed time
 and throughput. This reads a real file but does not control OS page-cache
 state, measure GPU transfer or claim end-to-end model inference. Compare
 warm/cold runs, record Jetson power mode, clocks and NVMe model separately.
+
+### Optional Numberwang streamed GEMV
+
+`ballast_numberwang.h` provides a C11, allocation-free adapter for a raw
+read-only row-major signed INT8 matrix, with one symmetric weight scale.
+The matrix occupies exactly `x.n * y.n` bytes in a `bl_source` (a file
+adapter may specify a base offset). Use an arena block size that is an
+integer multiple of the row size; a one-block cache is sufficient, and
+the final block may be short. The f32 activation path does not quantize x;
+the explicit i8 activation path uses Numberwang's exact integer dot
+and independent caller-provided activation scale.
+
+```c
+#include "ballast_numberwang.h"
+
+/* The initialized pool and immutable source outlive this operation;
+ * x and y are caller-owned, contiguous Numberwang views. */
+bl_nw_result result = bl_nw_gemv_i8_f32(
+    &pool, &source, 1.0f, weight_scale, x, 0.0f, y);
+if (result.storage != BL_OK || result.math != NW_OK) {
+    /* Only y[0 .. result.rows_done) was committed.
+     * Restore the output before retrying with nonzero beta. */
+}
+```
+
+Synchronous CPU execution: acquire a tile, perform GEMV directly on its
+leased bytes, release. No full matrix copy or dequantization buffer.
+Shape/scale/alias errors are rejected before any I/O or output writes;
+I/O errors return completed-prefix progress and release acquired leases.
+Metadata, allocator and OS file cache are not included in the arena
+occupancy statistic. No asynchronous CUDA or out-of-core model runtime
+is implied. The source must remain stable and callbacks must not alias
+input/output or reenter the pool. No changes to the C99 core API.
+
+```sh
+make test-numberwang NUMBERWANG_INCLUDE=../numberwang.h/include
+make test-numberwang NUMBERWANG_INCLUDE=../numberwang.h/include BUILD=build-native CFLAGS="-O3 -march=native"
+```
+
+CI pins Numberwang D033 (`a76f212ac8e9287b9db09d1de695df91e9733a13`).
+The optional tests exercise actual file-backed weights, both activation
+paths, short tails, nonzero beta, injected I/O failure, no-read zero
+scales, alias validation and a one-block resident cache. CMake users
+can set `BALLAST_NUMBERWANG_INCLUDE` to enable the same test.

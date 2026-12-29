@@ -3,6 +3,7 @@ on: [push, pull_request]
 jobs:
   test:
     strategy:
+      fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest]
         compiler: [gcc, clang]
@@ -23,3 +24,19 @@ jobs:
           ref: 1b7fc2e968acd728a254926a97e673ce375e0942
           path: deps/ggml
       - run: printf '#include "ballast_ggml.h"\n' | cc -x c -fsyntax-only -std=c11 -Wall -Wextra -Werror -pedantic -Iinclude -Ideps/ggml/include -
+
+  numberwang-stream:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: StraylightRunMOO/numberwang.h
+          ref: a76f212ac8e9287b9db09d1de695df91e9733a13
+          path: deps/numberwang
+      - run: make test-numberwang NUMBERWANG_INCLUDE=deps/numberwang/include
+      - run: make test-numberwang BUILD=build-native NUMBERWANG_INCLUDE=deps/numberwang/include CFLAGS="-O3 -march=native"
+      - run: make test-numberwang BUILD=build-nw-san NUMBERWANG_INCLUDE=deps/numberwang/include CFLAGS="-O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer" LDFLAGS="-fsanitize=address,undefined"
+        env:
+          ASAN_OPTIONS: detect_leaks=1
+          UBSAN_OPTIONS: halt_on_error=1

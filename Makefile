@@ -29,3 +29,11 @@ $(BUILD)/file-bench: examples/file_bench.c include/ballast.h include/ballast_pos
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARN) -D_POSIX_C_SOURCE=200809L -D_FILE_OFFSET_BITS=64 $< $(LDFLAGS) -o $@
 .PHONY: file-bench
 file-bench: $(BUILD)/file-bench
+
+# Optional pinned Numberwang streaming example/test. The core stays C99.
+NUMBERWANG_INCLUDE ?= ../numberwang.h/include
+.PHONY: test-numberwang
+$(BUILD)/numberwang: tests/test_numberwang.c include/ballast.h include/ballast_posix.h include/ballast_numberwang.h | $(BUILD)
+	$(CC) $(CPPFLAGS) -I$(NUMBERWANG_INCLUDE) $(CFLAGS) -std=c11 -pedantic -Wall -Wextra -Werror $< $(LDFLAGS) -lm -o $@
+test-numberwang: $(BUILD)/numberwang
+	$(BUILD)/numberwang
